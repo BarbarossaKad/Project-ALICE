@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from contextlib import closing
+from functools import lru_cache
 from datetime import datetime
 from dataclasses import dataclass, asdict, fields, field
 from typing import Dict, List, Optional, Tuple, Union
@@ -47,6 +48,42 @@ def _construct_legacy_mode(loader, node):
 _ConfigLoader.add_constructor(
     'tag:yaml.org,2002:python/object/apply:alice_core.AIMode', _construct_legacy_mode)
 
+# Hardware profiles
+# Settings that differ on low-power hardware. A setting written in the config
+# file always wins over the profile.
+PROFILE_DEFAULTS = {
+    "standard": {},
+    "pi": {
+        "max_context_length": 512,  # Shorter prompts are much faster on a Pi
+        "max_tokens": 80,
+        "history_turns": 2,
+        "short_term_size": 5,
+        "memory_retention_days": 7,
+    },
+}
+
+@lru_cache(maxsize=1)
+def is_raspberry_pi() -> bool:
+    for path in ("/proc/device-tree/model", "/sys/firmware/devicetree/base/model"):
+        try:
+            with open(path, "rb") as f:
+                if b"raspberry pi" in f.read().lower():
+                    return True
+        except OSError:
+            pass
+    return False
+
+def resolve_profile(profile: str) -> str:
+    """'auto' becomes 'pi' on a Raspberry Pi and 'standard' elsewhere"""
+    profile = (profile or "auto").strip().lower()
+    if profile == "auto":
+        return "pi" if is_raspberry_pi() else "standard"
+    if profile not in PROFILE_DEFAULTS:
+        logging.getLogger('ALICE').warning(
+            f"Unknown hardware_profile '{profile}'; using standard")
+        return "standard"
+    return profile
+
 @dataclass
 class AliceConfig:
     """Configuration for ALICE system"""
@@ -58,6 +95,7 @@ class AliceConfig:
     # Small instruction-tuned model that follows the persona prompts and runs on CPU
     model_name: str = "Qwen/Qwen2.5-0.5B-Instruct"
     history_turns: int = 6  # Past exchanges sent with each message
+    short_term_size: int = 20  # Recent exchanges kept in memory per conversation
     safety_level: str = "moderate"  # strict, moderate, relaxed
     memory_retention_days: int = 30  # 0 keeps conversations forever
     log_conversations: bool = True
@@ -68,6 +106,11 @@ class AliceConfig:
     web_interface_port: int = 7860
     web_username: str = "alice"
     web_password: str = ""  # Set one to require a login for the web interface
+    hardware_profile: str = "auto"  # auto, pi or standard
+    
+    def __post_init__(self):
+        # The profile actually in use, e.g. "pi" when "auto" runs on a Pi
+        self.profile = resolve_profile(self.hardware_profile)
 
     def save(self, path: str = "alice_config.yaml"):
         data = asdict(self)
@@ -76,11 +119,16 @@ class AliceConfig:
             yaml.safe_dump(data, f, sort_keys=False)
 
     @classmethod
-    def load(cls, path: str = "alice_config.yaml"):
-        if not os.path.exists(path):
-            return cls()
-        with open(path, 'r') as f:
-            data = yaml.load(f, Loader=_ConfigLoader) or {}
+    def load(cls, path: str = "alice_config.yaml", hardware_profile: Optional[str] = None):
+        """Read the config file. Settings it doesn't give come from the
+        hardware profile, then from the defaults above. hardware_profile
+        overrides the file's own setting."""
+        data = {}
+        if os.path.exists(path):
+            with open(path, 'r') as f:
+                data = yaml.load(f, Loader=_ConfigLoader) or {}
+        if hardware_profile:
+            data['hardware_profile'] = hardware_profile
 
         # Ignore keys this version doesn't know about instead of crashing
         known = {f.name for f in fields(cls)}
@@ -93,7 +141,11 @@ class AliceConfig:
         # The mode is checked against the loaded personas when ALICE starts
         if 'current_mode' in data:
             data['current_mode'] = mode_name(data['current_mode'])
-        return cls(**data)
+        
+        profile = resolve_profile(data.get('hardware_profile', 'auto'))
+        values = dict(PROFILE_DEFAULTS[profile])
+        values.update(data)
+        return cls(**values)
 
 # Memory System
 DEFAULT_USER = "default"
@@ -146,6 +198,10 @@ class MemoryManager:
                 )
             ''')
 
+            # The old Pi edition's database has no context_data column
+            if "context_data" not in self._columns(cursor, "conversations"):
+                cursor.execute("ALTER TABLE conversations ADD COLUMN context_data TEXT")
+            
             # Older databases have no user_id: their rows become the default user's
             for table in ("conversations", "user_facts"):
                 if "user_id" not in self._columns(cursor, table):
@@ -550,10 +606,15 @@ try:
             try:
                 print(f"Loading model {self.config.model_name} on {self.device}...")
                 self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name)
+                low_memory = getattr(self.config, 'profile', 'standard') == "pi"
+                if low_memory:
+                    print("Raspberry Pi profile: loading may take 30-60 seconds...")
                 self.model = AutoModelForCausalLM.from_pretrained(
                     self.config.model_name,
                     **dtype_kwargs(torch.float16 if self.device == "cuda" else torch.float32),
-                    device_map="auto" if self.device == "cuda" else None
+                    device_map="auto" if self.device == "cuda" else None,
+                    # Load weights one at a time instead of keeping two copies in RAM
+                    low_cpu_mem_usage=low_memory or self.device == "cuda"
                 )
                 
                 # Add padding token if it doesn't exist
@@ -646,7 +707,8 @@ except ImportError:
             pass
 
 # Commands web visitors can't use: they affect the whole system or other users
-CONSOLE_ONLY_COMMANDS = ('/save', '/quit', '/accounts', '/setpassword', '/deleteaccount')
+CONSOLE_ONLY_COMMANDS = ('/save', '/quit', '/accounts', '/setpassword', '/deleteaccount',
+                         '/cleanup')
 
 # Conversation sessions
 @dataclass
@@ -681,11 +743,15 @@ class ALICE:
     """Main ALICE system coordinator. The model, personas and database are
     shared; conversation state lives in Session objects."""
 
-    def __init__(self, config_path: str = "alice_config.yaml", db_path: str = "alice_memory.db"):
+    def __init__(self, config_path: str = "alice_config.yaml", db_path: str = "alice_memory.db",
+                 hardware_profile: Optional[str] = None, log_path: str = "alice.log"):
         # Set up logging first so config and persona warnings are shown
-        self.logger = self._setup_logging()
-
-        self.config = AliceConfig.load(config_path)
+        self.logger = self._setup_logging(log_path)
+        
+        self.config_path = config_path
+        self.config = AliceConfig.load(config_path, hardware_profile)
+        if self.config.profile != "standard":
+            self.logger.info(f"Using the {self.config.profile} hardware profile")
         self.memory = MemoryManager(db_path)
         self.persona_manager = PersonaManager(self.config.personas_file)
         self.model = HuggingFaceModel(self.config)
@@ -712,7 +778,7 @@ class ALICE:
         """The console session's mode"""
         return self.session.mode
 
-    def _setup_logging(self) -> logging.Logger:
+    def _setup_logging(self, log_path: str = "alice.log") -> logging.Logger:
         """Set up logging system"""
         logger = logging.getLogger('ALICE')
         logger.setLevel(logging.INFO)
@@ -723,7 +789,7 @@ class ALICE:
             return logger
 
         formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
-        for handler in (logging.FileHandler('alice.log'), logging.StreamHandler()):
+        for handler in (logging.FileHandler(log_path), logging.StreamHandler()):
             handler.setLevel(logging.INFO)
             handler.setFormatter(formatter)
             logger.addHandler(handler)
@@ -740,7 +806,8 @@ class ALICE:
         else:
             user_id, remember = normalize_user_id(user_name), True
         session = Session(user_id=user_id, mode=mode_name(mode or self.config.current_mode),
-                          can_control_system=can_control_system, remember=remember)
+                          can_control_system=can_control_system, remember=remember,
+                          max_short_term=max(self.config.short_term_size, self.config.history_turns, 1))
         self._load_history(session)
         return session
 
@@ -848,6 +915,22 @@ class ALICE:
         if loaded != self.config.model_name:
             return f"{loaded} (fallback; {self.config.model_name} failed to load)"
         return loaded
+    
+    @staticmethod
+    def _hardware_status() -> str:
+        """CPU temperature and RAM use, where the system reports them"""
+        lines = []
+        try:
+            with open('/sys/class/thermal/thermal_zone0/temp') as f:
+                lines.append(f"CPU Temp: {int(f.read()) / 1000:.1f}°C")
+        except (OSError, ValueError):
+            pass
+        try:
+            import psutil
+            lines.append(f"RAM: {psutil.virtual_memory().percent:.1f}% used")
+        except ImportError:
+            pass
+        return "".join("\n" + line for line in lines)
     
     def greeting(self, session: Optional[Session] = None) -> str:
         session = session or self.session
@@ -958,7 +1041,8 @@ class ALICE:
                      "/forget <thing> - Make ALICE forget something",
                      "/config - Show current configuration"]
             if session.can_control_system:
-                lines += ["/accounts - List web accounts",
+                lines += ["/cleanup - Delete conversations older than memory_retention_days",
+                          "/accounts - List web accounts",
                           "/setpassword <name> <password> - Create an account or reset its password",
                           "/deleteaccount <name> - Remove an account (its memories are kept)",
                           "/save - Save current configuration",
@@ -983,6 +1067,7 @@ Current Mode: {session.mode}
 Model: {self._model_description()}
 Recent exchanges: {len(session.short_term)}
 Remembered facts: {len(self.memory.get_user_facts(session.user_id)) if session.remember else 0}
+Hardware profile: {self.config.profile}{self._hardware_status()}
 Running: {self.is_running}
 Temperature: {self.config.temperature}
 Max Tokens: {self.config.max_tokens}"""
@@ -1034,6 +1119,7 @@ Model: {self.config.model_name}
 Temperature: {self.config.temperature}
 Max Tokens: {self.config.max_tokens}
 History Turns: {self.config.history_turns}
+Hardware Profile: {self.config.hardware_profile} (using {self.config.profile})
 Safety Level: {self.config.safety_level}
 Memory Retention: {self.config.memory_retention_days} days
 Log Conversations: {self.config.log_conversations}
@@ -1042,6 +1128,13 @@ Learn Facts: {self.config.learn_facts}"""
         elif cmd in CONSOLE_ONLY_COMMANDS and not session.can_control_system:
             return f"{cmd} is only available from the console."
 
+        elif cmd == '/cleanup':
+            days = self.config.memory_retention_days
+            if days <= 0:
+                return "memory_retention_days is 0, so conversations are kept forever."
+            removed = self.memory.cleanup_old_conversations(days)
+            return f"Removed {removed} conversation(s) older than {days} days."
+        
         elif cmd == '/accounts':
             accounts = self.memory.list_accounts()
             if not accounts:
@@ -1075,8 +1168,8 @@ Learn Facts: {self.config.learn_facts}"""
             return f"There's no account called {user_id}."
 
         elif cmd == '/save':
-            self.config.save()
-            return "Configuration saved successfully."
+            self.config.save(self.config_path)
+            return f"Configuration saved to {self.config_path}."
 
         elif cmd == '/quit':
             self.stop()
@@ -1086,9 +1179,10 @@ Learn Facts: {self.config.learn_facts}"""
             return f"Unknown command: {command}. Type /help for available commands."
 
 # Console Interface
-def console_interface():
-    """Simple console interface for ALICE"""
-    alice = ALICE()
+def console_interface(**alice_options):
+    """Simple console interface for ALICE. Options are passed to ALICE(),
+    e.g. hardware_profile="pi"."""
+    alice = ALICE(**alice_options)
     alice.start()
 
     try:
@@ -1099,6 +1193,8 @@ def console_interface():
                 if not user_input:
                     continue
 
+                if not user_input.startswith('/'):
+                    print("ALICE is thinking...", end="\r", flush=True)
                 response = alice.process_input(user_input)
                 print(f"\nALICE: {response}")
 

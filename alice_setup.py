@@ -124,7 +124,10 @@ personas_file: personas/custom_personas.json
 web_host: 0.0.0.0  # 127.0.0.1 = only this computer can connect
 web_interface_port: 7860
 web_username: alice
-web_password: ""  # Set one to require a login
+web_password: ""  # Set one to require a login before the page opens
+
+# auto = lighter settings when running on a Raspberry Pi; or pi / standard
+hardware_profile: auto
 
 # Model suggestions by hardware (instruction-tuned models follow the
 # personality prompts much better than GPT-2 or DialoGPT):
@@ -219,6 +222,9 @@ web_password: ""  # Set one to require a login
             else:
                 recommended = "Qwen/Qwen2.5-0.5B-Instruct"
             print(f"🎯 Recommended model: {recommended}")
+            from alice_core import is_raspberry_pi
+            if is_raspberry_pi():
+                print("🥧 Raspberry Pi detected: ALICE will use its lighter Pi settings")
             print("   Set it as model_name in alice_config.yaml to use it")
                 
         except ImportError:

@@ -35,7 +35,7 @@ A privacy-focused, locally-hosted AI companion system with multiple personalitie
 ### 🌐 Universal Access
 - **Web interface**: Modern, responsive UI accessible from any device
 - **Mobile friendly**: Bookmark and use like an app on phones/tablets
-- **Multi-user**: Each browser gets its own conversation; enter your name to get your own memory
+- **Multi-user accounts**: Each person logs in with their own password and gets their own memory
 - **Network access**: Use ALICE from anywhere on your local network
 
 ## 🚀 Quick Start
@@ -55,8 +55,8 @@ python start_console.py
 # Web interface (then open http://localhost:7860)
 python start_web.py
 
-# Raspberry Pi edition (lighter, console only)
-python alice_pi_optimized.py
+# On a Raspberry Pi the same commands work: ALICE detects the Pi and
+# switches to lighter settings automatically (see "Raspberry Pi" below)
 ```
 
 ## 📋 Requirements
@@ -150,18 +150,36 @@ python alice_setup.py
 /status          # System information
 /config          # Show current configuration
 /save            # Save current configuration (console only)
+/cleanup         # Delete conversations older than memory_retention_days (console only)
 /help            # Full command list
 /quit            # Exit ALICE (console only)
+
+# Web accounts (console only)
+/accounts                      # List accounts
+/setpassword <name> <password> # Create an account, or reset a forgotten password
+/deleteaccount <name>          # Remove an account; its memories are kept
 ```
 
 ### Web Interface
 1. Start web interface: `python start_web.py` (options: `--port 8080`, `--host 127.0.0.1`, `--no-browser`)
 2. Open browser to `http://localhost:7860`
-3. Enter your name so ALICE remembers you next time (without one you're a temporary guest)
+3. Create an account (name + password) or log in, so ALICE remembers you next time.
+   Without one you chat as a temporary guest and nothing is kept.
 4. Chat, switch modes, and see what ALICE remembers
 
 Everyone shares the same AI model, but each browser has its own mode and
-conversation. To require a login, set `web_password` in `alice_config.yaml`.
+conversation, and each account only sees its own memory.
+
+### Accounts and Passwords
+- Passwords need at least 6 characters and are stored only as salted hashes.
+- After 5 wrong passwords, that name is locked for 5 minutes.
+- Change your password under **Change password** in the web interface.
+- Forgot a password? Reset it from the console: `/setpassword <name> <new password>`.
+- If ALICE already has memories for a name from before accounts existed,
+  that name can't be claimed from the web; set its password from the console.
+- Accounts protect each person's memory from the others. To keep the whole
+  interface away from outsiders, also set `web_password` in `alice_config.yaml`,
+  which asks for a shared login before the page opens.
 
 ### Mobile Access
 1. Find your computer's IP address
@@ -188,8 +206,22 @@ safety_level: moderate
 web_host: 0.0.0.0        # 127.0.0.1 = only this computer can connect
 web_interface_port: 7860
 web_username: alice
-web_password: ""         # Set one to require a login
+web_password: ""         # Set one to require a login before the page opens
+
+hardware_profile: auto   # auto (detects a Raspberry Pi), pi or standard
 ```
+
+### Raspberry Pi
+There is no separate Pi edition any more: the main code runs on the Pi. With
+`hardware_profile: auto` (the default), ALICE detects a Raspberry Pi and uses
+lighter settings: shorter prompts (`max_context_length: 512`) and replies
+(`max_tokens: 80`), 2 past exchanges per message, 7 days of history, and
+low-memory model loading. Anything you set in `alice_config.yaml` overrides
+the profile. `/status` shows the CPU temperature and RAM use.
+
+`python alice_pi_optimized.py` still works: it forces the Pi profile and keeps
+using the old Pi edition's files (`alice_config_pi.yaml`, `alice_memory_pi.db`),
+which are upgraded automatically.
 
 ### Custom Personalities
 Add new modes, or change the built-in ones, in `personas/custom_personas.json`.
@@ -243,6 +275,14 @@ Contributions are welcome! Whether you're:
 - ⚡ Optimizing performance
 
 Open an issue or a pull request to get started.
+
+### Running the Tests
+```bash
+pip install pytest
+python -m pytest tests
+```
+The tests use a stand-in for the AI model and a temporary folder, so they
+run in seconds, need no internet connection or GPU, and never touch your data.
 
 ## 📊 Project Stats
 
