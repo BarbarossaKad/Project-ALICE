@@ -114,9 +114,17 @@ max_tokens: 200
 model_name: "Qwen/Qwen2.5-0.5B-Instruct"  # Small, follows instructions, runs on CPU
 history_turns: 6
 safety_level: moderate
-memory_retention_days: 30
+memory_retention_days: 30  # 0 keeps conversations forever
 log_conversations: true
+learn_facts: true  # Pick up facts like "my name is..." automatically
+user_name: default  # Whose memory the console uses
+personas_file: personas/custom_personas.json
+
+# Web interface
+web_host: 0.0.0.0  # 127.0.0.1 = only this computer can connect
 web_interface_port: 7860
+web_username: alice
+web_password: ""  # Set one to require a login
 
 # Model suggestions by hardware (instruction-tuned models follow the
 # personality prompts much better than GPT-2 or DialoGPT):
@@ -134,19 +142,17 @@ web_interface_port: 7860
                 f.write(config_content)
         
         # Persona customization template
+        # An example custom mode; see README.md for the format
         persona_template = """{
-    "assistant": {
-        "name": "ALICE Assistant",
-        "personality": "Professional, helpful, and informative. Focuses on practical assistance.",
-        "style": "Clear, concise, and organized responses. Uses bullet points when appropriate.",
-        "restrictions": ["Keep responses PG-13", "Focus on factual information", "Avoid controversial topics"],
-        "greeting": "Hello! I'm ALICE in Assistant mode. How can I help you today?",
-        "custom_prompts": {
-            "system": "You are a helpful AI assistant focused on providing accurate information and practical assistance.",
-            "context": "Previous conversation context will be provided to maintain continuity."
-        }
+    "teacher": {
+        "name": "ALICE Teacher",
+        "personality": "Educational, patient, encouraging",
+        "style": "Clear explanations with examples",
+        "restrictions": ["Keep content age-appropriate", "Focus on learning"],
+        "greeting": "Hi! I'm ALICE in Teacher mode. What would you like to learn?"
     }
-}"""
+}
+"""
         
         persona_path = self.base_dir / "personas" / "custom_personas.json"
         if persona_path.exists():

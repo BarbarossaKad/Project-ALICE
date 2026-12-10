@@ -5,7 +5,7 @@ torch>=2.0.0
 # 4.40+ is needed for chat templates of current models such as Qwen2.5
 transformers>=4.40.0
 accelerate
-# The web UI uses the classic chat-history format, which Gradio 6 removed
-gradio>=4.0.0,<6
+# The web interface works with Gradio 5 and 6
+gradio>=5.0.0
 pyyaml
 psutil

@@ -17,9 +17,9 @@ A privacy-focused, locally-hosted AI companion system with multiple personalitie
 
 ### 🧠 Intelligent Memory System
 - **Short-term memory**: Maintains conversation context
-- **Long-term memory**: Learns and remembers facts about you
-- **Cross-session continuity**: Remembers you between conversations
-- **Export/import**: Take your ALICE with you when upgrading hardware
+- **Long-term memory**: Learns facts you mention ("my name is...", "I live in...") or tell it with `/remember`
+- **Cross-session continuity**: Picks up where you left off in each mode
+- **Export/import** (coming soon): Take your ALICE with you when upgrading hardware
 
 ### 🏠 Privacy-First Design
 - **Completely local**: No data sent to external servers
@@ -35,7 +35,7 @@ A privacy-focused, locally-hosted AI companion system with multiple personalitie
 ### 🌐 Universal Access
 - **Web interface**: Modern, responsive UI accessible from any device
 - **Mobile friendly**: Bookmark and use like an app on phones/tablets
-- **Multi-user**: Family members can each have conversations
+- **Multi-user**: Each browser gets its own conversation; enter your name to get your own memory
 - **Network access**: Use ALICE from anywhere on your local network
 
 ## 🚀 Quick Start
@@ -138,20 +138,30 @@ python alice_setup.py
 /mode storyteller
 /mode dungeon_master
 
+/modes           # List all modes, including custom ones
+
+# Memory
+/facts                       # What ALICE remembers about you
+/remember favorite food: pizza
+/forget favorite food
+
 # System management  
 /memory          # View recent conversation
 /status          # System information
 /config          # Show current configuration
-/save            # Save current configuration
+/save            # Save current configuration (console only)
 /help            # Full command list
-/quit            # Exit ALICE
+/quit            # Exit ALICE (console only)
 ```
 
 ### Web Interface
-1. Start web interface: `python start_web.py`
+1. Start web interface: `python start_web.py` (options: `--port 8080`, `--host 127.0.0.1`, `--no-browser`)
 2. Open browser to `http://localhost:7860`
-3. Chat with ALICE using the modern UI
-4. Switch modes, view memory, export conversations
+3. Enter your name so ALICE remembers you next time (without one you're a temporary guest)
+4. Chat, switch modes, and see what ALICE remembers
+
+Everyone shares the same AI model, but each browser has its own mode and
+conversation. To require a login, set `web_password` in `alice_config.yaml`.
 
 ### Mobile Access
 1. Find your computer's IP address
@@ -169,18 +179,31 @@ temperature: 0.7
 max_tokens: 200          # Maximum length of each reply, in tokens
 max_context_length: 2048 # Prompt + reply limit; lower it to speed up slow hardware
 history_turns: 6         # Past exchanges ALICE sees with each message
+learn_facts: true        # Pick up facts you mention about yourself
+user_name: default       # Whose memory the console uses
+memory_retention_days: 30  # Delete older conversations (0 = keep forever)
 safety_level: moderate
+
+# Web interface
+web_host: 0.0.0.0        # 127.0.0.1 = only this computer can connect
+web_interface_port: 7860
+web_username: alice
+web_password: ""         # Set one to require a login
 ```
 
-### Custom Personalities (coming soon)
-Loading custom personas is not wired in yet. The planned format, in `personas/custom_personas.json`:
+### Custom Personalities
+Add new modes, or change the built-in ones, in `personas/custom_personas.json`.
+New modes appear in `/modes` and the web interface's mode list. Any field you
+leave out keeps its default; for a built-in mode such as `"assistant"`, only
+the fields you give are changed.
 ```json
 {
   "teacher": {
     "name": "ALICE Teacher",
     "personality": "Educational, patient, encouraging",
     "style": "Clear explanations with examples",
-    "restrictions": ["Keep content age-appropriate", "Focus on learning"]
+    "restrictions": ["Keep content age-appropriate", "Focus on learning"],
+    "greeting": "Hi! I'm ALICE in Teacher mode. What would you like to learn?"
   }
 }
 ```
@@ -236,6 +259,7 @@ Open an issue or a pull request to get started.
 - [ ] Voice input/output support
 - [ ] Plugin system for custom extensions
 - [ ] Multi-language support
+- [ ] Export/import of memory and conversations
 - [ ] Advanced memory search and organization
 - [ ] Integration with external APIs (optional)
 

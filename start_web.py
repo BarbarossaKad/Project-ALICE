@@ -14,6 +14,5 @@ from alice_web_interface import main
 
 if __name__ == "__main__":
     print("Starting ALICE Web Interface...")
-    print("Opening browser at http://localhost:7860")
     print("\nPress Ctrl+C to stop the server")
     main()
