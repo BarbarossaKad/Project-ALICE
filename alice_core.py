@@ -1,11 +1,15 @@
 # ALICE (Artificial Learning Intelligent Conversational Entity)
 # Core System Implementation
 
+import hashlib
+import hmac
 import json
 import re
+import secrets
 import sqlite3
 import logging
 import threading
+import time
 import uuid
 from contextlib import closing
 from datetime import datetime
@@ -165,6 +169,17 @@ class MemoryManager:
                 ON conversations (user_id, mode, id)
             ''')
 
+            # Accounts: a password protects a user's memory in the web interface
+            cursor.execute('''
+                CREATE TABLE IF NOT EXISTS users (
+                    user_id TEXT PRIMARY KEY,
+                    display_name TEXT,
+                    password_hash TEXT NOT NULL,
+                    created TEXT,
+                    last_login TEXT
+                )
+            ''')
+
             # Kept for compatibility with existing databases; not used yet
             cursor.execute('''
                 CREATE TABLE IF NOT EXISTS persona_data (
@@ -235,6 +250,100 @@ class MemoryManager:
         with self._connect() as conn, conn:
             return conn.execute('DELETE FROM user_facts WHERE user_id = ? AND key = ?',
                                 (user_id, key)).rowcount
+
+    # Accounts
+    def account_exists(self, user_id: str) -> bool:
+        with self._connect() as conn:
+            return conn.execute('SELECT 1 FROM users WHERE user_id = ?',
+                                (user_id,)).fetchone() is not None
+
+    def display_name(self, user_id: str) -> Optional[str]:
+        """The name as the person typed it when the account was created"""
+        with self._connect() as conn:
+            row = conn.execute('SELECT display_name FROM users WHERE user_id = ?',
+                               (user_id,)).fetchone()
+        return row[0] if row else None
+    
+    def has_memory(self, user_id: str) -> bool:
+        """Whether anything is stored for this user yet"""
+        with self._connect() as conn:
+            return any(conn.execute(f'SELECT 1 FROM {table} WHERE user_id = ? LIMIT 1',
+                                    (user_id,)).fetchone()
+                       for table in ('conversations', 'user_facts'))
+
+    def create_account(self, user_id: str, display_name: str, password: str) -> bool:
+        """Create an account; False if the name is already taken"""
+        try:
+            with self._connect() as conn, conn:
+                conn.execute('''
+                    INSERT INTO users (user_id, display_name, password_hash, created)
+                    VALUES (?, ?, ?, ?)
+                ''', (user_id, display_name, hash_password(password),
+                      datetime.now().isoformat()))
+            return True
+        except sqlite3.IntegrityError:
+            return False
+
+    def check_password(self, user_id: str, password: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute('SELECT password_hash FROM users WHERE user_id = ?',
+                               (user_id,)).fetchone()
+        if row is None:
+            # Take as long as a real check, so timing doesn't reveal which
+            # names have accounts
+            verify_password(password, _DUMMY_HASH)
+            return False
+        if not verify_password(password, row[0]):
+            return False
+        with self._connect() as conn, conn:
+            conn.execute('UPDATE users SET last_login = ? WHERE user_id = ?',
+                         (datetime.now().isoformat(), user_id))
+        return True
+
+    def set_password(self, user_id: str, password: str) -> bool:
+        """Change an existing account's password; False if there's no account"""
+        with self._connect() as conn, conn:
+            return conn.execute('UPDATE users SET password_hash = ? WHERE user_id = ?',
+                                (hash_password(password), user_id)).rowcount > 0
+
+    def delete_account(self, user_id: str) -> bool:
+        """Remove the account (its password); the user's memory is kept"""
+        with self._connect() as conn, conn:
+            return conn.execute('DELETE FROM users WHERE user_id = ?',
+                                (user_id,)).rowcount > 0
+
+    def list_accounts(self) -> List[Dict]:
+        with self._connect() as conn:
+            rows = conn.execute('SELECT user_id, display_name, created, last_login '
+                                'FROM users ORDER BY user_id').fetchall()
+        return [{'user_id': r[0], 'display_name': r[1], 'created': r[2], 'last_login': r[3]}
+                for r in rows]
+
+# Passwords
+# PBKDF2 is in Python's standard library on every platform, including the
+# Pi. It is deliberately slow (a fraction of a second per login on a Pi 4)
+# so stolen hashes are hard to crack.
+PASSWORD_ITERATIONS = 200_000
+MIN_PASSWORD_LENGTH = 6
+
+def hash_password(password: str, iterations: int = PASSWORD_ITERATIONS) -> str:
+    """Salted hash, stored as pbkdf2_sha256$iterations$salt$hash"""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${salt.hex()}${digest.hex()}"
+
+def verify_password(password: str, stored: str) -> bool:
+    try:
+        algorithm, iterations, salt, expected = stored.split('$')
+        if algorithm != 'pbkdf2_sha256':
+            return False
+        digest = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'),
+                                     bytes.fromhex(salt), int(iterations))
+        return hmac.compare_digest(digest.hex(), expected)
+    except (ValueError, AttributeError):
+        return False
+
+_DUMMY_HASH = hash_password(secrets.token_hex(8))
 
 # Fact learning
 _STOP = r"(?=[.,!?;\n]|\s+(?:and|but|because|so|though)\b|$)"
@@ -536,6 +645,9 @@ except ImportError:
         def unload_model(self):
             pass
 
+# Commands web visitors can't use: they affect the whole system or other users
+CONSOLE_ONLY_COMMANDS = ('/save', '/quit', '/accounts', '/setpassword', '/deleteaccount')
+
 # Conversation sessions
 @dataclass
 class Session:
@@ -585,6 +697,9 @@ class ALICE:
 
         # One model, possibly many web visitors: generate one reply at a time
         self._generate_lock = threading.Lock()
+        # Failed web logins per name, to slow down password guessing
+        self._login_failures: Dict[str, Tuple[int, float]] = {}
+        self._accounts_lock = threading.Lock()
         self.is_running = False
 
         # The console's conversation
@@ -637,6 +752,95 @@ class ALICE:
                 session.user_id, session.mode, self.config.history_turns):
             session.add_exchange(row['user'], row['alice'])
 
+    # Accounts (web interface)
+    MAX_LOGIN_FAILURES = 5
+    LOCKOUT_SECONDS = 300
+    
+    def _reserved_name(self, user_id: str) -> bool:
+        """Names web visitors can't use: the console's own memory and the
+        ids given to temporary guests"""
+        return (user_id in (DEFAULT_USER, normalize_user_id(self.config.user_name))
+                or user_id.startswith("guest-"))
+    
+    def _locked_out(self, user_id: str) -> int:
+        """Seconds left before this name may try to log in again"""
+        failures, last = self._login_failures.get(user_id, (0, 0.0))
+        if failures < self.MAX_LOGIN_FAILURES:
+            return 0
+        return max(0, int(last + self.LOCKOUT_SECONDS - time.time()))
+    
+    def _record_login(self, user_id: str, success: bool):
+        with self._accounts_lock:
+            if success:
+                self._login_failures.pop(user_id, None)
+            else:
+                failures, _ = self._login_failures.get(user_id, (0, 0.0))
+                self._login_failures[user_id] = (failures + 1, time.time())
+    
+    def _password_problem(self, password: str) -> Optional[str]:
+        if not password or len(password) < MIN_PASSWORD_LENGTH:
+            return f"Passwords need at least {MIN_PASSWORD_LENGTH} characters."
+        return None
+    
+    def create_account(self, name: str, password: str, mode: Optional[str] = None
+                       ) -> Tuple[Optional[Session], str]:
+        """Create an account and log in. Returns (session, message); the
+        session is None if the account couldn't be created."""
+        user_id = normalize_user_id(name)
+        if not name or not name.strip():
+            return None, "Please enter a name."
+        if self._reserved_name(user_id):
+            return None, "That name is reserved. Please choose another."
+        problem = self._password_problem(password)
+        if problem:
+            return None, problem
+        if self.memory.account_exists(user_id):
+            return None, "That name already has an account. Log in instead."
+        if self.memory.has_memory(user_id):
+            # Don't let a stranger take over memories saved before accounts existed
+            return None, ("ALICE already has memories saved for that name. Ask whoever "
+                          "runs ALICE to set your password from the console with "
+                          f"/setpassword {user_id} <password>.")
+        if not self.memory.create_account(user_id, name.strip(), password):
+            return None, "That name already has an account. Log in instead."
+        self.logger.info(f"Account created: {user_id}")
+        session = self.new_session(name, mode=mode, can_control_system=False)
+        session.display_name = name.strip()
+        return session, f"Account created. Welcome, {name.strip()}!"
+    
+    def login(self, name: str, password: str, mode: Optional[str] = None
+              ) -> Tuple[Optional[Session], str]:
+        """Log in to an account. Returns (session, message); the session is
+        None if the name or password is wrong."""
+        user_id = normalize_user_id(name)
+        if not name or not name.strip() or not password:
+            return None, "Please enter your name and password."
+        wait = self._locked_out(user_id)
+        if wait:
+            return None, f"Too many wrong passwords. Try again in {wait // 60 + 1} minute(s)."
+        if self._reserved_name(user_id) or not self.memory.check_password(user_id, password):
+            self._record_login(user_id, False)
+            self.logger.warning(f"Failed login for '{user_id}'")
+            # The same message either way, so it doesn't reveal which names exist
+            return None, "Wrong name or password."
+        self._record_login(user_id, True)
+        self.logger.info(f"Logged in: {user_id}")
+        session = self.new_session(name, mode=mode, can_control_system=False)
+        session.display_name = self.memory.display_name(user_id) or name.strip()
+        return session, f"Welcome back, {session.display_name}!"
+    
+    def change_password(self, session: Session, current: str, new: str) -> str:
+        if not session.remember or not self.memory.account_exists(session.user_id):
+            return "Log in first to change your password."
+        if not self.memory.check_password(session.user_id, current or ""):
+            return "Your current password is wrong."
+        problem = self._password_problem(new)
+        if problem:
+            return problem
+        self.memory.set_password(session.user_id, new)
+        self.logger.info(f"Password changed: {session.user_id}")
+        return "Password changed."
+    
     def _model_description(self) -> str:
         loaded = getattr(self.model, 'loaded_model_name', self.config.model_name)
         if loaded is None:
@@ -754,7 +958,10 @@ class ALICE:
                      "/forget <thing> - Make ALICE forget something",
                      "/config - Show current configuration"]
             if session.can_control_system:
-                lines += ["/save - Save current configuration",
+                lines += ["/accounts - List web accounts",
+                          "/setpassword <name> <password> - Create an account or reset its password",
+                          "/deleteaccount <name> - Remove an account (its memories are kept)",
+                          "/save - Save current configuration",
                           "/quit - Exit ALICE system"]
             return "\n".join(lines)
 
@@ -791,7 +998,8 @@ Max Tokens: {self.config.max_tokens}"""
 
         elif cmd == '/facts':
             if not session.remember:
-                return "You're a guest, so nothing is remembered. Enter your name to have ALICE remember you."
+                return ("You're a guest, so nothing is remembered. Log in or create an "
+                        "account to have ALICE remember you.")
             facts = self.memory.get_user_facts(session.user_id)
             if not facts:
                 return ("I don't know anything about you yet. Tell me, or use "
@@ -801,7 +1009,7 @@ Max Tokens: {self.config.max_tokens}"""
 
         elif cmd == '/remember':
             if not session.remember:
-                return "You're a guest, so nothing is remembered. Enter your name first."
+                return "You're a guest, so nothing is remembered. Log in or create an account first."
             key, sep, value = arg.partition(':')
             if not sep:
                 key, sep, value = arg.partition('=')
@@ -831,8 +1039,40 @@ Memory Retention: {self.config.memory_retention_days} days
 Log Conversations: {self.config.log_conversations}
 Learn Facts: {self.config.learn_facts}"""
 
-        elif cmd in ('/save', '/quit') and not session.can_control_system:
+        elif cmd in CONSOLE_ONLY_COMMANDS and not session.can_control_system:
             return f"{cmd} is only available from the console."
+
+        elif cmd == '/accounts':
+            accounts = self.memory.list_accounts()
+            if not accounts:
+                return "No web accounts yet."
+            return "Web accounts:\n" + "\n".join(
+                f"- {a['user_id']} (last login: {(a['last_login'] or 'never')[:16].replace('T', ' ')})"
+                for a in accounts)
+
+        elif cmd == '/setpassword':
+            name, _, password = arg.rpartition(' ')
+            user_id = normalize_user_id(name)
+            if not name.strip() or not password:
+                return "Usage: /setpassword <name> <password>"
+            if self._reserved_name(user_id):
+                return "That name is reserved for the console or guests."
+            problem = self._password_problem(password)
+            if problem:
+                return problem
+            if self.memory.set_password(user_id, password):
+                self._record_login(user_id, True)  # Clear any lockout
+                return f"Password for {user_id} reset."
+            self.memory.create_account(user_id, name.strip(), password)
+            return f"Account created for {user_id}."
+
+        elif cmd == '/deleteaccount':
+            user_id = normalize_user_id(arg)
+            if not arg:
+                return "Usage: /deleteaccount <name>"
+            if self.memory.delete_account(user_id):
+                return f"Account {user_id} removed. Their memories are kept."
+            return f"There's no account called {user_id}."
 
         elif cmd == '/save':
             self.config.save()

@@ -60,18 +60,47 @@ def respond(message, chat_history, session):
     return "", chat_history, session, session.mode
 
 
-def set_name(name, session):
-    """Switch this tab to a named person's memory"""
-    session = _session(session)
-    if not name or not name.strip():
-        return [_message("assistant", "Please enter your name first.")], session, session.mode
-    session = alice.new_session(name, mode=session.mode, can_control_system=False)
+def _account_status(session, note=""):
+    if session.remember:
+        status = f"Logged in as **{session.display_name or session.user_id}**."
+    else:
+        status = ("You're chatting as a **guest**: nothing is remembered after you leave. "
+                  "Log in or create an account so ALICE remembers you.")
+    return f"{status}\n\n{note}" if note else status
+
+
+def _welcome(session, message):
     facts = alice.memory.get_user_facts(session.user_id)
-    welcome = f"Hi {name.strip()}! " + alice.greeting(session)
+    text = f"{message} {alice.greeting(session)}"
     if facts or session.short_term:
-        welcome += (f"\n\n(Welcome back: I remember {len(facts)} "
-                    f"thing{'s' if len(facts) != 1 else ''} about you, and our last chat in this mode.)")
-    return [_message("assistant", welcome)], session, session.mode
+        text += (f"\n\n(I remember {len(facts)} thing{'s' if len(facts) != 1 else ''} "
+                 "about you, and our last chat in this mode.)")
+    return [_message("assistant", text)]
+
+
+def _account_action(action):
+    """Log in or create an account. On failure the chat and session stay
+    as they were and the reason is shown under the login form."""
+    def handler(name, password, chat_history, session):
+        session = _session(session)
+        new_session, message = action(name, password, mode=session.mode)
+        if new_session is None:
+            return chat_history, session, session.mode, _account_status(session, f"⚠️ {message}"), ""
+        return (_welcome(new_session, message), new_session, new_session.mode,
+                _account_status(new_session), "")
+    return handler
+
+
+def log_out(session):
+    session = _session(session)
+    guest = alice.new_session(mode=session.mode, can_control_system=False)
+    return ([_message("assistant", "You've logged out. " + alice.greeting(guest))],
+            guest, guest.mode, _account_status(guest), "")
+
+
+def change_password(current, new, session):
+    session = _session(session)
+    return alice.change_password(session, current, new), "", "", session
 
 
 def switch_mode(mode, chat_history, session):
@@ -133,10 +162,20 @@ def build_interface(alice_instance):
                 gr.Markdown("## Control Panel")
 
                 with gr.Group():
-                    name_box = gr.Textbox(
-                        label="Your name",
-                        placeholder="Enter it so ALICE remembers you next time")
-                    name_btn = gr.Button("Use this name")
+                    account_status = gr.Markdown(
+                        "You're chatting as a **guest**. Log in or create an account "
+                        "so ALICE remembers you.")
+                    name_box = gr.Textbox(label="Name")
+                    password_box = gr.Textbox(label="Password", type="password")
+                    with gr.Row():
+                        login_btn = gr.Button("Log in", variant="primary")
+                        create_btn = gr.Button("Create account")
+                    logout_btn = gr.Button("Log out")
+                with gr.Accordion("Change password", open=False):
+                    current_password = gr.Textbox(label="Current password", type="password")
+                    new_password = gr.Textbox(label="New password", type="password")
+                    change_btn = gr.Button("Change password")
+                    change_result = gr.Markdown()
 
                 gr.Markdown("### Quick Actions")
                 mode_dropdown = gr.Dropdown(
@@ -165,8 +204,16 @@ def build_interface(alice_instance):
         msg.submit(respond, inputs=[msg, chatbot, session],
                    outputs=[msg, chatbot, session, mode_dropdown])
         clear_btn.click(clear_chat, inputs=[session], outputs=[chatbot, session])
-        name_btn.click(set_name, inputs=[name_box, session], outputs=[chatbot, session, mode_dropdown])
-        name_box.submit(set_name, inputs=[name_box, session], outputs=[chatbot, session, mode_dropdown])
+        login_inputs = [name_box, password_box, chatbot, session]
+        login_outputs = [chatbot, session, mode_dropdown, account_status, password_box]
+        login = _account_action(alice.login)
+        login_btn.click(login, inputs=login_inputs, outputs=login_outputs)
+        password_box.submit(login, inputs=login_inputs, outputs=login_outputs)
+        create_btn.click(_account_action(alice.create_account),
+                         inputs=login_inputs, outputs=login_outputs)
+        logout_btn.click(log_out, inputs=[session], outputs=login_outputs)
+        change_btn.click(change_password, inputs=[current_password, new_password, session],
+                         outputs=[change_result, current_password, new_password, session])
         mode_btn.click(switch_mode, inputs=[mode_dropdown, chatbot, session], outputs=[chatbot, session])
         status_btn.click(run_command("/status"), inputs=[session], outputs=[info_output, session])
         memory_btn.click(run_command("/memory"), inputs=[session], outputs=[info_output, session])
