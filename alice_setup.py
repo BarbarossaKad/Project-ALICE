@@ -65,68 +65,40 @@ Setting up your local AI companion system...
         print("✅ Directory structure created")
     
     def install_dependencies(self, gpu_support=True, dev_mode=False):
-        """Install required Python packages"""
+        """Install required Python packages from requirements.txt"""
         print("\n📦 Installing dependencies...")
         
-        # Core requirements
-        core_packages = [
-            "torch>=2.0.0",
-            "transformers>=4.30.0", 
-            "tokenizers",
-            "accelerate",
-            "gradio>=4.0.0",
-            "pyyaml",
-            "numpy",
-            "sqlite3"  # Usually built-in
-        ]
+        requirements = self.base_dir / "requirements.txt"
+        if not requirements.exists():
+            print("   ❌ requirements.txt not found - run setup from the ALICE folder")
+            return False
         
-        # GPU-specific packages
-        gpu_packages = [
-            "torch[cuda]" if gpu_support else "torch[cpu]"
-        ]
+        if gpu_support:
+            # pip's default PyTorch build is CPU-only on Windows and may not
+            # match your CUDA version elsewhere, so point users to the right one
+            print("   ℹ️  For GPU support, install the PyTorch build for your CUDA version")
+            print("      first: https://pytorch.org/get-started/locally/")
         
-        # Development packages
-        dev_packages = [
-            "pytest",
-            "black",
-            "flake8",
-            "jupyter"
-        ] if dev_mode else []
+        try:
+            subprocess.run([
+                self.python_executable, "-m", "pip", "install", "-r", str(requirements)
+            ], check=True)
+            print("   ✅ Core dependencies installed")
+        except subprocess.CalledProcessError:
+            print("   ❌ Failed to install dependencies (see the pip output above)")
+            return False
         
-        # Optional packages for advanced features
-        optional_packages = [
-            "sentence-transformers",  # For embeddings
-            "langchain",  # For advanced chains
-            "faiss-cpu",  # For vector search
-            "streamlit",  # Alternative UI
-            "flask"  # For custom APIs
-        ]
-        
-        all_packages = core_packages + gpu_packages + (dev_packages if dev_mode else [])
-        
-        for package in all_packages:
-            print(f"   📦 Installing {package}...")
+        if dev_mode:
+            dev_packages = ["pytest", "black", "flake8"]
             try:
                 subprocess.run([
-                    self.python_executable, "-m", "pip", "install", package
-                ], check=True, capture_output=True, text=True)
-                print(f"   ✅ Installed {package}")
-            except subprocess.CalledProcessError as e:
-                print(f"   ⚠️  Warning: Failed to install {package}")
-                print(f"      Error: {e.stderr}")
+                    self.python_executable, "-m", "pip", "install", *dev_packages
+                ], check=True)
+                print("   ✅ Development packages installed")
+            except subprocess.CalledProcessError:
+                print("   ⚠️  Warning: failed to install development packages")
         
-        # Ask about optional packages
-        print("\n🔧 Optional packages for advanced features:")
-        for package in optional_packages:
-            install = input(f"Install {package}? (y/N): ").lower().startswith('y')
-            if install:
-                try:
-                    subprocess.run([
-                        self.python_executable, "-m", "pip", "install", package
-                    ], check=True, capture_output=True, text=True)
-                    print(f"   ✅ Installed {package}")
-                except subprocess.CalledProcessError:
-                    print(f"   ❌ Failed to install {package}")
+        return True
     
     def create_default_config(self):
         """Create default configuration files"""
@@ -152,8 +124,11 @@ web_interface_port: 7860
 """
         
         config_path = self.base_dir / "alice_config.yaml"
-        with open(config_path, 'w') as f:
-            f.write(config_content)
+        if config_path.exists():
+            print("   ⏭️  alice_config.yaml already exists - keeping your settings")
+        else:
+            with open(config_path, 'w') as f:
+                f.write(config_content)
         
         # Persona customization template
         persona_template = """{
@@ -171,77 +146,34 @@ web_interface_port: 7860
 }"""
         
         persona_path = self.base_dir / "personas" / "custom_personas.json"
-        with open(persona_path, 'w') as f:
-            f.write(persona_template)
+        if persona_path.exists():
+            print("   ⏭️  personas/custom_personas.json already exists - keeping it")
+        else:
+            with open(persona_path, 'w') as f:
+                f.write(persona_template)
         
         print("✅ Configuration files created")
     
     def create_startup_scripts(self):
-        """Create convenient startup scripts"""
+        """Create convenient startup scripts.
+        
+        start_console.py and start_web.py ship with the repository, so they
+        are left alone; this only adds double-clickable .bat files on Windows.
+        """
         print("\n🚀 Creating startup scripts...")
         
-        # Console startup script
-        console_script = f"""#!/usr/bin/env python3
-# ALICE Console Interface Launcher
-
-import sys
-from pathlib import Path
-
-# Add current directory to path
-sys.path.insert(0, str(Path(__file__).parent))
-
-from alice_core import console_interface
-
-if __name__ == "__main__":
-    console_interface()
-"""
-        
-        with open(self.base_dir / "start_console.py", 'w') as f:
-            f.write(console_script)
-        
-        # Web interface startup script  
-        web_script = f"""#!/usr/bin/env python3
-# ALICE Web Interface Launcher
-
-import sys
-from pathlib import Path
-
-# Add current directory to path
-sys.path.insert(0, str(Path(__file__).parent))
-
-from alice_web_interface import main
-
-if __name__ == "__main__":
-    main()
-"""
-        
-        with open(self.base_dir / "start_web.py", 'w') as f:
-            f.write(web_script)
-        
-        # Make scripts executable on Unix systems
         if self.system != "windows":
-            os.chmod(self.base_dir / "start_console.py", 0o755)
-            os.chmod(self.base_dir / "start_web.py", 0o755)
+            for script in ("start_console.py", "start_web.py"):
+                path = self.base_dir / script
+                if path.exists():
+                    os.chmod(path, 0o755)
+        else:
+            for name, target in (("start_console.bat", "start_console.py"),
+                                 ("start_web.bat", "start_web.py")):
+                with open(self.base_dir / name, 'w') as f:
+                    f.write(f'@echo off\ncd /d "%~dp0"\npython {target}\npause\n')
         
-        # Batch files for Windows
-        if self.system == "windows":
-            console_bat = f"""@echo off
-cd /d "%~dp0"
-python start_console.py
-pause
-"""
-            with open(self.base_dir / "start_console.bat", 'w') as f:
-                f.write(console_bat)
-                
-            web_bat = f"""@echo off
-cd /d "%~dp0"
-python start_web.py
-pause
-"""
-            with open(self.base_dir / "start_web.bat", 'w') as f:
-                f.write(web_bat)
-        
-        print("✅ Startup scripts created")
+        print("✅ Startup scripts ready")
     
     def detect_hardware(self):
         """Detect hardware capabilities and suggest optimal settings"""
@@ -249,6 +181,7 @@ pause
         
         # Check for CUDA
         cuda_available = False
+        gpu_memory = 0
         try:
             import torch
             cuda_available = torch.cuda.is_available()
@@ -280,154 +213,7 @@ pause
         except ImportError:
             print("⚠️  Cannot detect RAM - install psutil for hardware detection")
         
-    def create_documentation(self):
-        """Create comprehensive documentation"""
-        print("\n📚 Creating documentation...")
-        
-        readme_content = """# ALICE - Artificial Learning Intelligent Conversational Entity
-
-## Overview
-ALICE is a locally-hosted, multi-modal AI companion system designed for flexibility, privacy, and user control.
-
-## Quick Start
-
-### Console Interface
-```bash
-python start_console.py
-```
-
-### Web Interface  
-```bash
-python start_web.py
-```
-Then open http://localhost:7860 in your browser.
-
-## Features
-- 🔄 **Multi-Mode Operation**: Assistant, Companion, Roleplay, DM, Storyteller
-- 🏠 **Local First**: Runs entirely on your hardware
-- 🧠 **Memory System**: Short-term context + long-term learning
-- ⚙️ **Configurable**: Adjust personality, safety, and behavior
-- 🌐 **Web Interface**: Modern, responsive UI
-- 💾 **Data Control**: All conversations and data stay local
-
-## AI Modes
-
-### Assistant Mode (Default)
-Professional, helpful responses focused on information and task completion.
-
-### Companion Mode  
-Casual, friendly conversations with personality and empathy.
-
-### Roleplay Mode
-Creative character interactions and immersive scenarios.
-
-### Dungeon Master Mode
-Interactive storytelling with game mechanics and world-building.
-
-### Storyteller Mode
-Narrative-focused creative writing and collaborative stories.
-
-## Configuration
-
-Edit `alice_config.yaml` to customize:
-- AI model selection
-- Response parameters (temperature, length)
-- Safety levels
-- Memory settings
-- Interface preferences
-
-## Model Selection
-
-### Lightweight (Pi 4B, 4-8GB RAM)
-- `gpt2` - 117M parameters
-- `distilgpt2` - 82M parameters
-- `microsoft/DialoGPT-small` - 117M parameters
-
-### Medium (8-16GB RAM)
-- `microsoft/DialoGPT-medium` - 345M parameters  
-- `EleutherAI/gpt-neo-125m` - 125M parameters
-- `EleutherAI/gpt-neo-1.3B` - 1.3B parameters
-
-### Large (16GB+ RAM, GPU recommended)
-- `EleutherAI/gpt-neo-2.7B` - 2.7B parameters
-- `mistralai/Mistral-7B-v0.1` - 7B parameters
-- `meta-llama/Llama-2-7b-chat-hf` - 7B parameters
-
-## System Commands
-
-Type these in any interface:
-- `/help` - Show available commands
-- `/mode <mode_name>` - Switch AI mode
-- `/status` - Show system status
-- `/memory` - View recent memory
-- `/config` - Show configuration
-- `/save` - Save current settings
-
-## File Structure
-```
-alice/
-├── alice_core.py           # Core system
-├── alice_web_interface.py  # Web UI
-├── start_console.py        # Console launcher
-├── start_web.py           # Web launcher
-├── alice_config.yaml      # Configuration
-├── data/                  # Databases and logs
-├── models/               # Downloaded models
-├── personas/             # Custom personalities
-└── exports/              # Conversation exports
-```
-
-## Hardware Requirements
-
-### Minimum (Pi 4B)
-- 4GB RAM
-- 16GB storage
-- ARM64 or x86_64 CPU
-
-### Recommended (Desktop)
-- 8GB+ RAM  
-- 50GB+ storage
-- Multi-core CPU
-- Optional: CUDA GPU (8GB+ VRAM)
-
-## Privacy & Security
-- All processing happens locally
-- No data sent to external servers
-- Conversation history stored locally
-- Full user control over data retention
-
-## Troubleshooting
-
-### Model Loading Issues
-- Reduce model size for your hardware
-- Check available RAM/GPU memory
-- Try CPU-only models first
-
-### Performance Issues  
-- Lower temperature/max_tokens
-- Reduce context length
-- Close other applications
-
-### Web Interface Not Loading
-- Check port 7860 is available
-- Try different port: `python start_web.py --port 8080`
-- Check firewall settings
-
-## Support & Development
-- Configuration help: Check alice_config.yaml
-- Custom personas: Edit personas/custom_personas.json  
-- Logs: Check logs/ directory for debugging
-- Database: SQLite files in data/ directory
-
-Enjoy your AI companion! 🤖
-"""
-        
-        with open(self.base_dir / "README.md", 'w') as f:
-            f.write(readme_content)
-        
-        print("✅ Documentation created")
-    
-    def run_setup(self):
+    def run_setup(self, interactive=True):
         """Run the complete setup process"""
         self.print_banner()
         
@@ -437,15 +223,19 @@ Enjoy your AI companion! 🤖
         self.create_directory_structure()
         
         # Ask user about installation preferences
-        print("\n🔧 Installation Options:")
-        gpu_support = input("Enable GPU support? (Y/n): ").lower() != 'n'
-        dev_mode = input("Install development packages? (y/N): ").lower().startswith('y')
+        if interactive:
+            print("\n🔧 Installation Options:")
+            gpu_support = input("Enable GPU support? (Y/n): ").lower() != 'n'
+            dev_mode = input("Install development packages? (y/N): ").lower().startswith('y')
+        else:
+            gpu_support, dev_mode = True, False
         
-        self.install_dependencies(gpu_support, dev_mode)
+        if not self.install_dependencies(gpu_support, dev_mode):
+            print("\n❌ Setup stopped: dependencies could not be installed.")
+            return False
         self.create_default_config()
         self.create_startup_scripts()
         self.detect_hardware()
-        self.create_documentation()
         
         print("\n" + "="*60)
         print("🎉 ALICE SETUP COMPLETE!")
@@ -466,7 +256,7 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--auto":
         # Automated setup with defaults
         print("Running automated setup...")
-        setup.run_setup()
+        setup.run_setup(interactive=False)
     else:
         # Interactive setup
         print("Starting interactive setup...")

@@ -8,7 +8,7 @@ import json
 import sqlite3
 import logging
 from datetime import datetime
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from typing import Dict, List, Optional
 from enum import Enum
 import os
@@ -32,14 +32,20 @@ class AliceConfigPi:
     log_conversations: bool = True
     
     def save(self, path: str = "alice_config_pi.yaml"):
+        data = asdict(self)
+        # Store the mode as its plain string value so yaml.safe_load can read it back
+        data['current_mode'] = self.current_mode.value
         with open(path, 'w') as f:
-            yaml.dump(asdict(self), f)
+            yaml.safe_dump(data, f, sort_keys=False)
     
     @classmethod
     def load(cls, path: str = "alice_config_pi.yaml"):
         if os.path.exists(path):
             with open(path, 'r') as f:
-                data = yaml.safe_load(f)
+                data = yaml.safe_load(f) or {}
+                # Ignore keys this version doesn't know about instead of crashing
+                known = {f.name for f in fields(cls)}
+                data = {k: v for k, v in data.items() if k in known}
                 # Convert mode string back to enum
                 if 'current_mode' in data:
                     data['current_mode'] = AIMode(data['current_mode'])

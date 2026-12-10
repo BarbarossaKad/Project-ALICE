@@ -14,8 +14,11 @@ env/
 
 # ALICE specific
 alice_memory.db
+alice_memory_pi.db
 alice.log
+alice_pi.log
 alice_config.yaml
+alice_config_pi.yaml
 data/
 models/
 logs/

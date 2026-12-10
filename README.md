@@ -28,7 +28,7 @@ A privacy-focused, locally-hosted AI companion system with multiple personalitie
 - **No tracking**: Conversations stay on your device
 
 ### 🎮 Resource Management
-- **Gaming mode**: Temporarily free GPU/RAM for games
+- **Gaming mode** (coming soon): Temporarily free GPU/RAM for games
 - **Hardware detection**: Automatically selects appropriate AI models
 - **Scalable performance**: Same system works on Pi 4B or RTX 4090
 
@@ -50,11 +50,14 @@ python alice_setup.py
 ### Basic Usage
 ```bash
 # Console interface
-python alice_core.py
-
-### Console Interface
-```bash
 python start_console.py
+
+# Web interface (then open http://localhost:7860)
+python start_web.py
+
+# Raspberry Pi edition (lighter, console only)
+python alice_pi_optimized.py
+```
 
 ## 📋 Requirements
 
@@ -121,12 +124,6 @@ pip install -r requirements.txt
 python alice_setup.py
 ```
 
-### Docker Installation
-```bash
-docker-compose up -d
-# Access at http://localhost:7860
-```
-
 ## 💬 Usage Examples
 
 ### Console Commands
@@ -137,15 +134,16 @@ docker-compose up -d
 /mode dungeon_master
 
 # System management  
-/gaming          # Free resources for gaming
-/resume          # Resume after gaming
-/memory          # View conversation history
+/memory          # View recent conversation
 /status          # System information
+/config          # Show current configuration
+/save            # Save current configuration
 /help            # Full command list
+/quit            # Exit ALICE
 ```
 
 ### Web Interface
-1. Start web interface: `python alice_web_interface.py`
+1. Start web interface: `python start_web.py`
 2. Open browser to `http://localhost:7860`
 3. Chat with ALICE using the modern UI
 4. Switch modes, view memory, export conversations
@@ -211,13 +209,6 @@ config = {
 - **Web Interface**: Modern UI accessible from any device
 - **Persona System**: Switchable AI personalities and behaviors
 
-## 📚 Documentation
-
-- [**Installation Guide**](docs/INSTALLATION.md) - Detailed setup instructions
-- [**API Reference**](docs/API.md) - Technical documentation  
-- [**Contributing**](CONTRIBUTING.md) - How to contribute to the project
-- [**FAQ**](docs/FAQ.md) - Common questions and troubleshooting
-
 ## 🤝 Contributing
 
 Contributions are welcome! Whether you're:
@@ -227,7 +218,7 @@ Contributions are welcome! Whether you're:
 - 🔧 Adding new personalities
 - ⚡ Optimizing performance
 
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+Open an issue or a pull request to get started.
 
 ## 📊 Project Stats
 

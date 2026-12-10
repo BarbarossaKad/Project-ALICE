@@ -6,7 +6,7 @@ import sqlite3
 import logging
 import asyncio
 from datetime import datetime
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass, asdict, fields
 from typing import Dict, List, Optional, Any, Callable
 from enum import Enum
 import threading
@@ -23,6 +23,16 @@ class AIMode(Enum):
     DUNGEON_MASTER = "dungeon_master"
     STORYTELLER = "storyteller"
 
+class _ConfigLoader(yaml.SafeLoader):
+    """Safe YAML loader that can also read config files written by older
+    versions of ALICE, which saved the mode as a Python object tag."""
+
+def _construct_legacy_mode(loader, node):
+    return loader.construct_sequence(node)[0]
+
+_ConfigLoader.add_constructor(
+    'tag:yaml.org,2002:python/object/apply:alice_core.AIMode', _construct_legacy_mode)
+
 @dataclass
 class AliceConfig:
     """Configuration for ALICE system"""
@@ -38,16 +48,36 @@ class AliceConfig:
     web_interface_port: int = 7860
     
     def save(self, path: str = "alice_config.yaml"):
+        data = asdict(self)
+        # Store the mode as its plain string value so yaml.safe_load can read it back
+        data['current_mode'] = self.current_mode.value
         with open(path, 'w') as f:
-            yaml.dump(asdict(self), f)
+            yaml.safe_dump(data, f, sort_keys=False)
     
     @classmethod
     def load(cls, path: str = "alice_config.yaml"):
-        if os.path.exists(path):
-            with open(path, 'r') as f:
-                data = yaml.safe_load(f)
-                return cls(**data)
-        return cls()
+        if not os.path.exists(path):
+            return cls()
+        with open(path, 'r') as f:
+            data = yaml.load(f, Loader=_ConfigLoader) or {}
+        
+        # Ignore keys this version doesn't know about instead of crashing
+        known = {f.name for f in fields(cls)}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            logging.getLogger('ALICE').warning(
+                f"Ignoring unknown config keys in {path}: {', '.join(unknown)}")
+        data = {k: v for k, v in data.items() if k in known}
+        
+        # Config files store the mode as a string; turn it back into an AIMode
+        if 'current_mode' in data:
+            try:
+                data['current_mode'] = AIMode(data['current_mode'])
+            except ValueError:
+                logging.getLogger('ALICE').warning(
+                    f"Unknown mode '{data['current_mode']}' in {path}; using assistant")
+                data['current_mode'] = AIMode.ASSISTANT
+        return cls(**data)
 
 # Memory System
 class MemoryManager:
@@ -86,6 +116,19 @@ class MemoryManager:
                 confidence REAL,
                 last_updated TEXT
             )
+        ''')
+        
+        # One row per (category, key) so store_user_fact updates instead of
+        # adding duplicates. Older databases may already hold duplicates:
+        # keep only the newest row of each before adding the unique index.
+        cursor.execute('''
+            DELETE FROM user_facts WHERE id NOT IN (
+                SELECT MAX(id) FROM user_facts GROUP BY category, key
+            )
+        ''')
+        cursor.execute('''
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_user_facts_category_key
+            ON user_facts (category, key)
         ''')
         
         # Persona data table
@@ -398,6 +441,11 @@ class ALICE:
         """Set up logging system"""
         logger = logging.getLogger('ALICE')
         logger.setLevel(logging.INFO)
+        
+        # Creating ALICE more than once (e.g. in the web UI) must not add
+        # another set of handlers, or every log line gets printed repeatedly
+        if logger.handlers:
+            return logger
         
         # File handler
         fh = logging.FileHandler('alice.log')

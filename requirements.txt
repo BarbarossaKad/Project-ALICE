@@ -1,0 +1,10 @@
+# ALICE core dependencies
+# For GPU support, install the PyTorch build for your CUDA version first:
+#   https://pytorch.org/get-started/locally/
+torch>=2.0.0
+transformers>=4.30.0
+accelerate
+# The web UI uses the classic chat-history format, which Gradio 6 removed
+gradio>=4.0.0,<6
+pyyaml
+psutil
