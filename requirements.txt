@@ -2,7 +2,8 @@
 # For GPU support, install the PyTorch build for your CUDA version first:
 #   https://pytorch.org/get-started/locally/
 torch>=2.0.0
-transformers>=4.30.0
+# 4.40+ is needed for chat templates of current models such as Qwen2.5
+transformers>=4.40.0
 accelerate
 # The web UI uses the classic chat-history format, which Gradio 6 removed
 gradio>=4.0.0,<6

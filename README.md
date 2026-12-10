@@ -81,14 +81,19 @@ python alice_pi_optimized.py
 
 ## 🎯 Supported AI Models
 
-| Hardware | Recommended Models | Response Time |
-|----------|-------------------|---------------|
-| Pi 4B (4GB) | GPT-2, DistilGPT-2 | 15-30s |
-| Pi 4B (8GB) | DialoGPT-Small | 10-20s |
-| Desktop (8GB) | DialoGPT-Medium | 5-15s |
-| Gaming PC (16GB+) | Mistral-7B, Llama-2-7B | 1-5s |
+ALICE uses small **instruction-tuned** models, which follow the personality
+prompts far better than older models like GPT-2 or DialoGPT.
 
-ALICE automatically detects your hardware and recommends optimal models.
+| Hardware | Recommended model | Memory needed (approx.) |
+|----------|-------------------|-------------------------|
+| Pi 4B, or under 8GB RAM | `Qwen/Qwen2.5-0.5B-Instruct` (default) | 2GB RAM |
+| Desktop, 8-16GB RAM, CPU only | `Qwen/Qwen2.5-1.5B-Instruct` | 6GB RAM |
+| GPU with 8GB+ VRAM | `Qwen/Qwen2.5-3B-Instruct` | 6GB VRAM |
+| GPU with 16GB+ VRAM | `Qwen/Qwen2.5-7B-Instruct` | 15GB VRAM |
+
+The setup script detects your hardware and suggests a model. Any Hugging Face
+model with a chat template works; older models without one (such as `gpt2`)
+still run, using a plain Human/AI transcript format.
 
 ## 🛠️ Installation
 
@@ -159,14 +164,16 @@ python alice_setup.py
 Edit `alice_config.yaml`:
 ```yaml
 current_mode: companion
-model_name: "microsoft/DialoGPT-medium"
+model_name: "Qwen/Qwen2.5-0.5B-Instruct"
 temperature: 0.7
-max_tokens: 200
+max_tokens: 200          # Maximum length of each reply, in tokens
+max_context_length: 2048 # Prompt + reply limit; lower it to speed up slow hardware
+history_turns: 6         # Past exchanges ALICE sees with each message
 safety_level: moderate
 ```
 
-### Custom Personalities
-Create custom personas in `personas/custom_personas.json`:
+### Custom Personalities (coming soon)
+Loading custom personas is not wired in yet. The planned format, in `personas/custom_personas.json`:
 ```json
 {
   "teacher": {
@@ -178,16 +185,10 @@ Create custom personas in `personas/custom_personas.json`:
 }
 ```
 
-### Advanced Model Configuration
-The model manager automatically optimizes settings based on your hardware, but you can override:
-```python
-# For high-end GPUs
-config = {
-    "model_name": "mistralai/Mistral-7B-Instruct-v0.1",
-    "load_in_8bit": True,
-    "device_map": "auto"
-}
-```
+### Changing the Model
+Set `model_name` in `alice_config.yaml` to any Hugging Face model ID. ALICE
+loads it in half precision on a CUDA GPU and in full precision on CPU. The
+model is downloaded on first start, so that start needs an internet connection.
 
 ## 🏗️ Architecture
 
@@ -226,7 +227,7 @@ Open an issue or a pull request to get started.
 - **AI Framework**: Hugging Face Transformers, PyTorch
 - **UI Framework**: Gradio
 - **Database**: SQLite
-- **Supported Models**: 15+ pre-configured AI models
+- **Supported Models**: Any Hugging Face causal language model
 - **Platforms**: Cross-platform (Linux, Windows, macOS, Pi OS)
 
 ## 🗺️ Roadmap

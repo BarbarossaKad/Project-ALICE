@@ -15,6 +15,8 @@ import time
 import os
 import yaml
 
+from alice_prompting import build_prompt_ids, clean_response, context_window, dtype_kwargs
+
 # Configuration Management
 class AIMode(Enum):
     ASSISTANT = "assistant"
@@ -40,8 +42,10 @@ class AliceConfig:
     max_context_length: int = 2048
     temperature: float = 0.7
     top_p: float = 0.9
-    max_tokens: int = 150
-    model_name: str = "gpt2"
+    max_tokens: int = 200
+    # Small instruction-tuned model that follows the persona prompts and runs on CPU
+    model_name: str = "Qwen/Qwen2.5-0.5B-Instruct"
+    history_turns: int = 6  # Past exchanges sent with each message
     safety_level: str = "moderate"  # strict, moderate, relaxed
     memory_retention_days: int = 30
     log_conversations: bool = True
@@ -297,8 +301,10 @@ class ModelInterface:
     def __init__(self, config: AliceConfig):
         self.config = config
     
-    def generate_response(self, prompt: str, system_prompt: str = "") -> str:
-        """Generate response from the model"""
+    def generate_response(self, prompt: str, system_prompt: str = "",
+                          history: Optional[List[tuple]] = None) -> str:
+        """Generate a reply to prompt. history holds earlier
+        (user message, ALICE reply) pairs, oldest first."""
         raise NotImplementedError
     
     def load_model(self):
@@ -331,7 +337,7 @@ try:
                 self.tokenizer = AutoTokenizer.from_pretrained(self.config.model_name)
                 self.model = AutoModelForCausalLM.from_pretrained(
                     self.config.model_name,
-                    torch_dtype=torch.float16 if self.device == "cuda" else torch.float32,
+                    **dtype_kwargs(torch.float16 if self.device == "cuda" else torch.float32),
                     device_map="auto" if self.device == "cuda" else None
                 )
                 
@@ -350,45 +356,41 @@ try:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
                 print("Loaded fallback GPT-2 model")
         
-        def generate_response(self, prompt: str, system_prompt: str = "") -> str:
+        def generate_response(self, prompt: str, system_prompt: str = "",
+                              history: Optional[List[tuple]] = None) -> str:
             """Generate response using the loaded model"""
             if not self.model or not self.tokenizer:
                 return "Model not loaded. Please load a model first."
             
-            # Combine system prompt and user prompt
-            full_prompt = f"{system_prompt}\n\nHuman: {prompt}\n\nAI:"
-            
             try:
-                inputs = self.tokenizer.encode(full_prompt, return_tensors="pt")
-                if self.device == "cuda":
-                    inputs = inputs.to(self.device)
+                # Leave room in the context window for the reply itself
+                window = context_window(self.model, self.tokenizer,
+                                        self.config.max_context_length)
+                max_input = max(window - self.config.max_tokens, 16)
+                prompt_ids = build_prompt_ids(
+                    self.tokenizer, system_prompt, history or [], prompt, max_input)
                 
-                # Generate response
+                input_ids = torch.tensor([prompt_ids], device=self.model.device)
+                attention_mask = torch.ones_like(input_ids)
+                
                 with torch.no_grad():
                     outputs = self.model.generate(
-                        inputs,
-                        max_length=inputs.shape[1] + self.config.max_tokens,
+                        input_ids,
+                        attention_mask=attention_mask,
+                        max_new_tokens=self.config.max_tokens,
                         temperature=self.config.temperature,
                         top_p=self.config.top_p,
                         do_sample=True,
-                        pad_token_id=self.tokenizer.eos_token_id,
+                        pad_token_id=self.tokenizer.pad_token_id,
                         repetition_penalty=1.1
                     )
                 
-                # Decode and clean response
-                full_response = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
-                response = full_response[len(full_prompt):].strip()
+                # Decode only the newly generated tokens, not the prompt
+                new_tokens = outputs[0][input_ids.shape[1]:]
+                response = self.tokenizer.decode(new_tokens, skip_special_tokens=True)
+                response = clean_response(self.tokenizer, response)
                 
-                # Clean up response
-                if response.startswith("AI:"):
-                    response = response[3:].strip()
-                
-                # Stop at natural breaking points
-                for stop_token in ["\nHuman:", "\n\n", "Human:"]:
-                    if stop_token in response:
-                        response = response.split(stop_token)[0]
-                
-                return response.strip() if response.strip() else "I'm not sure how to respond to that."
+                return response if response else "I'm not sure how to respond to that."
                 
             except Exception as e:
                 return f"Error generating response: {str(e)}"
@@ -409,7 +411,8 @@ except ImportError:
         def load_model(self):
             print("Mock model loaded (transformers not installed)")
         
-        def generate_response(self, prompt: str, system_prompt: str = "") -> str:
+        def generate_response(self, prompt: str, system_prompt: str = "",
+                              history: Optional[List[tuple]] = None) -> str:
             return f"Mock response to: {prompt} (Install transformers library for real AI responses)"
         
         def unload_model(self):
@@ -512,18 +515,16 @@ class ALICE:
         # Get system prompt for current mode
         system_prompt = self.persona_manager.get_system_prompt(self.current_mode)
         
-        # Add context from short-term memory
-        context = ""
-        if self.memory.short_term_memory:
-            context = "Previous conversation:\n"
-            for entry in self.memory.short_term_memory[-3:]:  # Last 3 exchanges
-                context += f"Human: {entry['user_input']}\nAI: {entry['alice_response']}\n"
-            context += "\nCurrent conversation:\n"
-        
-        full_prompt = context + user_input
+        # Recent exchanges from short-term memory, passed as separate chat
+        # turns so the model can tell what was said by whom
+        # Only this mode's exchanges, so e.g. a story doesn't leak into Assistant mode
+        same_mode = [e for e in self.memory.short_term_memory
+                     if e['mode'] == self.current_mode.value]
+        recent = same_mode[-self.config.history_turns:] if self.config.history_turns > 0 else []
+        history = [(e['user_input'], e['alice_response']) for e in recent]
         
         # Generate response
-        response = self.model.generate_response(full_prompt, system_prompt)
+        response = self.model.generate_response(user_input, system_prompt, history)
         
         # Store in memory
         self.memory.add_to_short_term(user_input, response, self.current_mode)

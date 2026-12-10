@@ -134,9 +134,9 @@ with gr.Blocks(title="ALICE - Local AI Companion", theme=gr.themes.Soft()) as de
             gr.Markdown("""
             ---
             ### Hardware Info
-            Running on CPU with DialoGPT-medium
+            The model is set by `model_name` in alice_config.yaml.
             
-            Expect 5-15 second response times
+            Expect 5-15 second response times on CPU
             """)
     
     # Event handlers

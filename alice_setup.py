@@ -110,17 +110,20 @@ current_mode: assistant
 max_context_length: 2048
 temperature: 0.7
 top_p: 0.9
-max_tokens: 150
-model_name: "gpt2"  # Start with lightweight model
+max_tokens: 200
+model_name: "Qwen/Qwen2.5-0.5B-Instruct"  # Small, follows instructions, runs on CPU
+history_turns: 6
 safety_level: moderate
 memory_retention_days: 30
 log_conversations: true
 web_interface_port: 7860
 
-# Model preferences by hardware
-# Pi 4B: "gpt2" or "distilgpt2"  
-# Gaming PC: "microsoft/DialoGPT-medium", "EleutherAI/gpt-neo-125m"
-# High-end: "mistralai/Mistral-7B-v0.1", "meta-llama/Llama-2-7b-chat-hf"
+# Model suggestions by hardware (instruction-tuned models follow the
+# personality prompts much better than GPT-2 or DialoGPT):
+# Pi 4B / under 8GB RAM:  "Qwen/Qwen2.5-0.5B-Instruct"
+# 8-16GB RAM, CPU only:   "Qwen/Qwen2.5-1.5B-Instruct"
+# GPU with 8GB+ VRAM:     "Qwen/Qwen2.5-3B-Instruct"
+# GPU with 16GB+ VRAM:    "Qwen/Qwen2.5-7B-Instruct"
 """
         
         config_path = self.base_dir / "alice_config.yaml"
@@ -201,14 +204,16 @@ web_interface_port: 7860
             print(f"💾 RAM: {ram_gb:.1f}GB")
             
             # Suggest models based on available resources
-            if cuda_available and gpu_memory >= 8:
-                print("🎯 Recommended models: Mistral-7B, Llama-2-7B")
-            elif ram_gb >= 16:
-                print("🎯 Recommended models: GPT-Neo-2.7B, DialoGPT-large")
+            if cuda_available and gpu_memory >= 16:
+                recommended = "Qwen/Qwen2.5-7B-Instruct"
+            elif cuda_available and gpu_memory >= 8:
+                recommended = "Qwen/Qwen2.5-3B-Instruct"
             elif ram_gb >= 8:
-                print("🎯 Recommended models: GPT-Neo-125M, DialoGPT-medium")
+                recommended = "Qwen/Qwen2.5-1.5B-Instruct"
             else:
-                print("🎯 Recommended models: DistilGPT2, GPT2-small")
+                recommended = "Qwen/Qwen2.5-0.5B-Instruct"
+            print(f"🎯 Recommended model: {recommended}")
+            print("   Set it as model_name in alice_config.yaml to use it")
                 
         except ImportError:
             print("⚠️  Cannot detect RAM - install psutil for hardware detection")

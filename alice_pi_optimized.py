@@ -14,6 +14,8 @@ from enum import Enum
 import os
 import yaml
 
+from alice_prompting import build_prompt_ids, clean_response, context_window, dtype_kwargs
+
 # Simplified AI Modes for Pi
 class AIMode(Enum):
     ASSISTANT = "assistant"
@@ -26,8 +28,9 @@ class AliceConfigPi:
     max_context_length: int = 512  # Reduced for Pi
     temperature: float = 0.7
     top_p: float = 0.9
-    max_tokens: int = 50  # Shorter responses
-    model_name: str = "distilgpt2"
+    max_tokens: int = 80  # Shorter responses
+    # Smallest instruction-tuned model that follows prompts; about 2GB of RAM
+    model_name: str = "Qwen/Qwen2.5-0.5B-Instruct"
     memory_retention_days: int = 7  # Less history
     log_conversations: bool = True
     
@@ -165,7 +168,7 @@ try:
                 # Load model in float32 (Pi doesn't have GPU)
                 self.model = AutoModelForCausalLM.from_pretrained(
                     self.config.model_name,
-                    torch_dtype=torch.float32,
+                    **dtype_kwargs(torch.float32),
                     low_cpu_mem_usage=True
                 )
                 
@@ -180,41 +183,42 @@ try:
                 print(f"Error loading model: {e}")
                 return False
         
-        def generate_response(self, prompt: str, system_prompt: str = "") -> str:
+        def generate_response(self, prompt: str, system_prompt: str = "",
+                              history=None) -> str:
             """Generate response with Pi-optimized settings"""
             if not self.model or not self.tokenizer:
                 return "Model not loaded."
             
-            # Keep prompt short for Pi
-            full_prompt = f"{system_prompt}\n\nHuman: {prompt}\n\nAI:"
-            
             try:
                 print("Generating response (this may take 10-30 seconds)...")
                 
-                inputs = self.tokenizer.encode(full_prompt, return_tensors="pt")
+                # Keep the prompt short for Pi: it is cut to max_context_length
+                window = context_window(self.model, self.tokenizer,
+                                        self.config.max_context_length)
+                max_input = max(window - self.config.max_tokens, 16)
+                prompt_ids = build_prompt_ids(
+                    self.tokenizer, system_prompt, history or [], prompt, max_input)
+                input_ids = torch.tensor([prompt_ids])
                 
                 # Generate with conservative settings
                 with torch.no_grad():
                     outputs = self.model.generate(
-                        inputs,
+                        input_ids,
+                        attention_mask=torch.ones_like(input_ids),
                         max_new_tokens=self.config.max_tokens,
                         temperature=self.config.temperature,
                         top_p=self.config.top_p,
                         do_sample=True,
-                        pad_token_id=self.tokenizer.eos_token_id,
-                        num_beams=1,  # No beam search on Pi
-                        early_stopping=True
+                        pad_token_id=self.tokenizer.pad_token_id,
+                        num_beams=1  # No beam search on Pi
                     )
                 
-                full_response = self.tokenizer.decode(outputs[0], skip_special_tokens=True)
-                response = full_response[len(full_prompt):].strip()
+                # Decode only the newly generated tokens, not the prompt
+                response = self.tokenizer.decode(
+                    outputs[0][input_ids.shape[1]:], skip_special_tokens=True)
+                response = clean_response(self.tokenizer, response)
                 
-                # Clean up
-                for stop in ["\nHuman:", "\n\n\n"]:
-                    if stop in response:
-                        response = response.split(stop)[0]
-                
-                return response.strip() or "I'm not sure how to respond."
+                return response or "I'm not sure how to respond."
                 
             except Exception as e:
                 return f"Error: {str(e)}"
@@ -296,17 +300,13 @@ class ALICEPi:
         # Get system prompt
         system_prompt = self.persona_manager.get_system_prompt(self.current_mode)
         
-        # Add minimal context
-        context = ""
-        if self.memory.short_term_memory:
-            recent = self.memory.short_term_memory[-2:]  # Only last 2
-            for entry in recent:
-                context += f"Human: {entry['user_input']}\nAI: {entry['alice_response']}\n"
-        
-        full_prompt = context + user_input
+        # Minimal context: only the last 2 exchanges in this mode
+        same_mode = [e for e in self.memory.short_term_memory
+                     if e['mode'] == self.current_mode.value]
+        history = [(e['user_input'], e['alice_response']) for e in same_mode[-2:]]
         
         # Generate response
-        response = self.model.generate_response(full_prompt, system_prompt)
+        response = self.model.generate_response(user_input, system_prompt, history)
         
         # Store in memory
         self.memory.add_to_short_term(user_input, response, self.current_mode)
